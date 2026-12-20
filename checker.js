@@ -62,7 +62,7 @@ async function loadNLI() {
     : await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js')
   env.allowLocalModels = false
   if (node) env.cacheDir = require('node:path').join(__dirname, '.cache')
-  const name = 'Xenova/nli-deberta-v3-small'
+  const name = 'Xenova/DeBERTa-v3-base-mnli-fever-anli'
   const tokenizer = await AutoTokenizer.from_pretrained(name)
   const model = await AutoModelForSequenceClassification.from_pretrained(name, { dtype: 'q8' })
 

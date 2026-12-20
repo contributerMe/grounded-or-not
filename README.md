@@ -28,11 +28,11 @@ node checker.js --nli "Pickup is free." "We charge nothing for pickup. Pickup is
 node evaluate.js --nli
 ```
 
-The first run downloads [quantized DeBERTa v3 small](https://huggingface.co/Xenova/nli-deberta-v3-small) (about 164 MiB plus tokenizer files). Node caches it in `.cache/`. The browser loads Transformers.js from jsDelivr and downloads its own copy of the model from Hugging Face. Your text stays on the device.
+The first run downloads [8-bit DeBERTa-v3-base-mnli-fever-anli](https://huggingface.co/Xenova/DeBERTa-v3-base-mnli-fever-anli) (about 233 MiB plus 8 MiB of tokenizer files). Node caches it in `.cache/`. The browser loads Transformers.js from jsDelivr and downloads its own copy of the model from Hugging Face. Your text stays on the device. Use just the CLI to avoid a second model download.
 
 `await checkNLI(reference, answer, required)` uses the same clause splitter as the rules and skips synonym normalization. It pairs each reference clause (premise) with each claim (hypothesis). It keeps the strongest entailment and contradiction scoring at least 0.95. Either alone yields supported or contradicted respectively. Both together or neither yields unsupported. A required fact counts as covered when a supported claim entails it at the same cutoff.
 
-The cutoff is a heuristic chosen while testing. Model scores can be misleading. For example, the model approved “Delivery is free” from “Pickup is free” in a separate check. Unrelated sentences can also create false conflicts. Try short passages first. Each additional reference clause costs one model call per claim, and a pair over 512 tokens raises an error.
+The cutoff is a heuristic chosen while testing. Model scores can be misleading. For example, the model called “The museum is closed on Tuesdays” a contradiction of “The museum is closed on Mondays,” even though both could be true. Unrelated sentences can also cause false contradictions. Try short passages first. Each additional reference clause costs one model call per claim, and a pair over 512 tokens raises an error.
 
 ## How the offline rules work
 
@@ -55,4 +55,4 @@ Unlike `node --test`, this command reports mistakes without failing the run so w
 
 Unsupported means the rules could not verify the claim. It may still be true. For example, “We charge nothing for pickup” misses “Pickup is free.” Shared subjects, abbreviations, conditional statements and multiple amounts can confuse the rules. A changed number is only a heuristic for conflict. The checker cannot reason about overlapping ranges.
 
-NLI scored 12/15 with zero false approvals out of ten on the same development set. It missed two paraphrases and treated “some” as contradicting “all.” I would next measure false approvals on unseen passages before adjusting the cutoff further.
+With the same 0.95 cutoff, DeBERTa-v3-base-mnli-fever-anli scored 14/15 on the development set, up from 12/15 for DeBERTa-v3-small. Both had zero false approvals out of ten. The new model missed the paraphrase “No photographs are kept in the Vela archive.” In a separate check, it correctly marked “Delivery is free” as unsupported given “Pickup is free.” I would next test how adding unrelated sentences changes verdicts.
