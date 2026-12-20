@@ -52,8 +52,11 @@ function check(reference, answer, required = []) {
   return { claims, missing }
 }
 
-// Load only on the first semantic check. Reuse the weights across claims and runs.
-const NLI_THRESHOLD = 0.95
+// Asymmetric cutoffs tuned on dev checks: q8 DeBERTa hedges on short paraphrases
+// (e.g. "Pickup is free" → "free of charge" ≈ 0.73), while false contradictions
+// (e.g. "some" vs "all" ≈ 0.91) still need a stricter bar.
+const ENTAILMENT_THRESHOLD = 0.70
+const CONTRADICTION_THRESHOLD = 0.95
 let modelPromise
 async function transformers() {
   const node = typeof module !== 'undefined'
@@ -134,10 +137,15 @@ async function checkNLI(reference, answer, required = [], predict, encode = embe
   const claims = []
   for (const claim of clauses(answer)) {
     const best = {}
+    let topCandidate
     const candidates = await retrieve(claim)
     for (const fact of candidates) {
       const { label, score } = await predict(fact, claim)
-      if (label !== 'neutral' && score >= NLI_THRESHOLD && score > (best[label]?.score ?? 0)) {
+      if (!topCandidate || score > topCandidate.score) {
+        topCandidate = { label, score }
+      }
+      const threshold = label === 'entailment' ? ENTAILMENT_THRESHOLD : CONTRADICTION_THRESHOLD
+      if (label !== 'neutral' && score >= threshold && score > (best[label]?.score ?? 0)) {
         best[label] = { fact, score }
       }
     }
@@ -150,8 +158,10 @@ async function checkNLI(reference, answer, required = [], predict, encode = embe
       claims.push({ claim, verdict: entailment ? 'supported' : 'contradicted',
         reason: entailment ? 'NLI entailment' : 'NLI contradiction', score, evidence: [fact] })
     } else {
-      claims.push({ claim, verdict: 'unsupported', reason: candidates.length ? 'No decisive NLI evidence' : 'No similar evidence found',
-        evidence: [] })
+      const reason = candidates.length
+        ? `No decisive NLI evidence (best: ${topCandidate.label} ${topCandidate.score.toFixed(3)})`
+        : 'No similar evidence found'
+      claims.push({ claim, verdict: 'unsupported', reason, evidence: [] })
     }
   }
 
@@ -162,7 +172,7 @@ async function checkNLI(reference, answer, required = [], predict, encode = embe
     for (const claim of claims) {
       if (claim.verdict !== 'supported') continue
       const { label, score } = await predict(claim.claim, fact)
-      if (label === 'entailment' && score >= NLI_THRESHOLD) {
+      if (label === 'entailment' && score >= ENTAILMENT_THRESHOLD) {
         covered = true
         break
       }

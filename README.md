@@ -98,7 +98,25 @@ To filter irrelevant clauses before NLI, I added an **inverse document frequency
 
 To close the zero-overlap gap, I replaced the IDF ranker with quantized [`Xenova/all-MiniLM-L6-v2`](https://huggingface.co/Xenova/all-MiniLM-L6-v2) (~22 MiB plus tokenizer files). Reference clauses are deduplicated, embedded once per check in batches of 16, and mean-pooled/normalized so dot products equal cosine similarity.
 
-- **Result:** **14/15** on both individual and combined passages (**0/10** false approvals), tying IDF on the development set while retrieving “The physician purchased an automobile” for “A doctor bought a car” (verified by the `TEST_MODELS=1` test).
+- **Result (at uniform `0.95` cutoff):** **14/15** on both individual and combined passages (**0/10** false approvals), tying IDF on the development set while retrieving “The physician purchased an automobile” for “A doctor bought a car” (verified by the `TEST_MODELS=1` test).
+
+### Step 6 — Asymmetric NLI thresholds (`0.70` entailment / `0.95` contradiction)
+
+Testing the store-policy example in the CLI surfaced a clear false negative: MiniLM retrieved `"Pickup is free"` with cosine similarity `0.927`, and DeBERTa correctly chose `entailment` — but scored it **`0.725`** (`neutral: 0.270`, `contradiction: 0.005`), so the hard `0.95` cutoff discarded it as `unsupported` with empty evidence.
+
+A threshold sweep across `0.50`–`0.95` on the cached models showed why a single lower threshold didn't work cleanly:
+
+| Check | Score / label |
+| --- | --- |
+| `"Pickup is free"` → `"Pickup is free of charge"` | `entailment: 0.725` *(missed at `0.95`)* |
+| `"The Vela archive does not store photographs"` → `"No photographs are kept in the Vela archive"` | `entailment: 0.942` *(missed at `0.95`)* |
+| `"Pickup is free"` → `"Delivery is free"` *(should be unsupported)* | `entailment: 0.603` *(still blocked at `0.70`)* |
+| `"Some of the Orin islands..."` → `"All of the Orin islands..."` *(should be unsupported)* | `contradiction: 0.910` *(breaks if contradiction drops to `0.90`)* |
+| `"closed on Mondays"` → `"closed on Tuesdays"` *(should be unsupported)* | `contradiction: 0.956` *(fails at every cutoff ≤ `0.95`)* |
+
+- **Change:** split the cutoff into `ENTAILMENT_THRESHOLD = 0.70` and `CONTRADICTION_THRESHOLD = 0.95` (for both claim checks and required-fact checks), and include the highest-scoring rejected label and score in the reason (`No decisive NLI evidence (best: <label> <score>)`) so future threshold misses are easy to diagnose.
+- **Result:** **15/15** on both individual and combined passages in [evaluate.js](evaluate.js) (**0/10** false approvals), fixes `"Pickup is free of charge"` → **supported**, and scored **7/8** (**0** false approvals) on a separate 24-sentence transit passage check.
+- **Caveat:** because `0.70` and `0.95` were selected after inspecting these examples, `15/15` is an **in-sample** score. A lower entailment threshold raises recall on terse paraphrases at the cost of a thinner safety margin against false approvals on unseen text.
 
 ### Baseline comparison
 
@@ -108,7 +126,8 @@ To close the zero-overlap gap, I replaced the IDF ranker with quantized [`Xenova
 | `DeBERTa-v3-small`, all pairs | 12/15 | — | 0/10 | Handles simple paraphrases; false approval on “Delivery” vs. “Pickup” |
 | `DeBERTa-v3-base`, all pairs | 14/15 | 7/15 | 0/10 | Stronger reasoning, but unrelated clauses trigger false conflicts |
 | `DeBERTa-v3-base` + IDF retrieval | — | 14/15 | 0/10 | Recovers from distractors; misses zero-overlap paraphrases |
-| `DeBERTa-v3-base` + `MiniLM` (current) | **14/15** | **14/15** | **0/10** | Matches IDF on dev set and retrieves zero-overlap paraphrases |
+| `DeBERTa-v3-base` + `MiniLM` (`0.95` / `0.95`) | 14/15 | 14/15 | 0/10 | Ties IDF on dev set; drops terse paraphrases like “free of charge” (`0.725`) |
+| `DeBERTa-v3-base` + `MiniLM` (`0.70` / `0.95`, current) | **15/15** | **15/15** | **0/10** | Recovers terse entailments while blocking the `0.910` false contradiction (in-sample) |
 
 `—` indicates a setting not recorded separately at that intermediate commit. The development set contains 15 reused examples; it is useful for catching regressions between steps, not for estimating real-world error rates on unseen documents.
 
@@ -119,7 +138,7 @@ To close the zero-overlap gap, I replaced the IDF ranker with quantized [`Xenova
 [Editable Excalidraw source](docs/design.excalidraw) · [Full-size diagram](docs/design.svg)
 
 1. **Find evidence.** MiniLM encodes distinct reference clauses once per check, in batches of 16. For each claim, keep up to three clauses whose cosine similarity reaches both `0.35` and `75%` of the best match. A single reference clause goes straight to DeBERTa.
-2. **Decide the verdict.** Count entailment or contradiction only when it wins with a score of at least `0.95`. If both have qualifying evidence, return `unsupported` with both excerpts for review. If neither qualifies, or retrieval finds nothing, return `unsupported`.
+2. **Decide the verdict.** Count entailment when it wins with a score of at least `0.70`, and contradiction when it wins with a score of at least `0.95`. If both have qualifying evidence, return `unsupported` with both excerpts for review. If neither qualifies, return `unsupported` with the best rejected label and score in `reason` (or `No similar evidence found` if retrieval returned nothing).
 3. **Check omissions.** For each required fact, ask whether a supported answer claim implies it (premise = claim, hypothesis = required fact). If none does, add it to `missing`.
 
 ## Reproduce the checks
@@ -128,15 +147,15 @@ To close the zero-overlap gap, I replaced the IDF ranker with quantized [`Xenova
 node --test                            # Offline tests
 TEST_MODELS=1 node --test              # Include the real-model paraphrase test
 node evaluate.js                       # Rules baseline (8/15)
-node evaluate.js --nli                 # MiniLM + DeBERTa, one passage at a time (14/15)
-node evaluate.js --nli --distractors   # MiniLM + DeBERTa, all five passages together (14/15)
+node evaluate.js --nli                 # MiniLM + DeBERTa, one passage at a time (15/15)
+node evaluate.js --nli --distractors   # MiniLM + DeBERTa, all five passages together (15/15)
 ```
 
 The evaluation commands print mistakes so you can compare versions. The test suite fails on regressions. Intermediate snapshots (`DeBERTa-v3-small`, all-pairs `DeBERTa-v3-base`, and IDF retrieval) are recorded in the git history (`aa625c1`, `f203b17`, `86b01a6`).
 
 ## Where it still gets things wrong
 
-The semantic checker missed “No photographs are kept in the Vela archive” even though the reference says the archive doesn't store photographs. It also treated a museum closing on Tuesdays as contradicting a Monday closure. Both could be true.
+The semantic checker still treats a museum closing on Tuesdays as contradicting a Monday closure (`contradiction: 0.956`), even though both could be true. On the 24-sentence transit passage, it also returned `neutral` for a folding-bike paraphrase (“in carrying bags” / “any time” vs. “any hour”). Lowering the entailment threshold to `0.70` recovered terse paraphrases like “Pickup is free” → “Pickup is free of charge” (`0.725`) and the Vela archive example (`0.942`), but a lower cutoff leaves less margin against false approvals on unseen text.
 
 The cutoffs are heuristics. A high model score can still be wrong, the top three results can leave out important context, and a single premise–claim pair over 512 tokens raises an error. One fact per sentence works best.
 
