@@ -1,4 +1,4 @@
-const { check } = require('./checker')
+const { check, checkNLI } = require('./checker')
 
 // Fictional passages keep the reference as the only source of truth.
 // Each answer contains one claim so we can focus on the verdict.
@@ -36,23 +36,30 @@ const examples = [
 ]
 
 const labels = ['supported', 'contradicted', 'unsupported']
-let correct = 0
-let falseApprovals = 0
-for (const example of examples) {
-  for (const expected of labels) {
-    const answer = example[expected]
-    const { claims } = check(example.reference, answer)
-    const actual = claims.map(c => c.verdict).join(', ') || 'no claims'
-    if (actual === expected) {
-      correct++
-    } else {
-      console.log(`${answer}\n  Expected ${expected}, got ${actual}`)
-    }
-    if (expected !== 'supported' && claims.some(c => c.verdict === 'supported')) {
-      falseApprovals++
+async function evaluate(run) {
+  let correct = 0
+  let falseApprovals = 0
+  for (const example of examples) {
+    for (const expected of labels) {
+      const answer = example[expected]
+      const { claims } = await run(example.reference, answer)
+      const actual = claims.map(c => c.verdict).join(', ') || 'no claims'
+      if (actual === expected) {
+        correct++
+      } else {
+        console.log(`${answer}\n  Expected ${expected}, got ${actual}`)
+      }
+      if (expected !== 'supported' && claims.some(c => c.verdict === 'supported')) {
+        falseApprovals++
+      }
     }
   }
+
+  console.log(`Correct verdicts: ${correct}/${examples.length * labels.length}`)
+  console.log(`False approvals: ${falseApprovals}/${examples.length * (labels.length - 1)}`)
 }
 
-console.log(`Correct verdicts: ${correct}/${examples.length * labels.length}`)
-console.log(`False approvals: ${falseApprovals}/${examples.length * (labels.length - 1)}`)
+evaluate(process.argv.includes('--nli') ? checkNLI : check).catch(error => {
+  console.error(error.message)
+  process.exitCode = 1
+})

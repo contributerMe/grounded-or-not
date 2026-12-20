@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { check } = require('./checker')
+const { check, checkNLI } = require('./checker')
 
 const policy = 'Pickup is free. Delivery costs ₹50. Returns are not allowed. A receipt is required.'
 const examples = [
@@ -37,4 +37,37 @@ for (const [reference, answer, expected] of [
 test('Empty answer has no claims', () => assert.deepEqual(check(policy, '').claims, []))
 test('Repeated evidence does not create a conflict', () => {
   assert.equal(check('Pickup is free. Pickup is free.', 'Pickup is free.').claims[0].verdict, 'supported')
+})
+
+// Inject predictions to test the decision logic without downloading the model.
+test('NLI uses original wording and checks requirements against supported claims', async () => {
+  const pairs = []
+  const predict = async (premise, hypothesis) => {
+    pairs.push([premise, hypothesis])
+    return { label: 'entailment', score: 0.99 }
+  }
+  const result = await checkNLI('Pickup is free of charge.', 'Pickup costs nothing.', ['Pickup is free'], predict)
+  assert.deepEqual(pairs, [['Pickup is free of charge', 'Pickup costs nothing'], ['Pickup costs nothing', 'Pickup is free']])
+  assert.deepEqual(result.missing, [])
+  assert.equal(result.claims[0].verdict, 'supported')
+})
+
+test('NLI keeps contradictions, neutral results and uncertain predictions distinct', async () => {
+  const predictions = [
+    { label: 'contradiction', score: 0.99 },
+    { label: 'neutral', score: 0.99 },
+    { label: 'entailment', score: 0.7 }
+  ]
+  const result = await checkNLI('A.', 'B. C. D.', ['B'], async () => predictions.shift())
+  assert.deepEqual(result.claims.map(c => c.verdict), ['contradicted', 'unsupported', 'unsupported'])
+  assert.deepEqual(result.missing, ['B'])
+})
+
+test('NLI reports both excerpts when high scoring evidence conflicts', async () => {
+  const predict = async premise => ({
+    label: premise === 'Open' ? 'entailment' : 'contradiction', score: 0.99
+  })
+  const { claims } = await checkNLI('Open. Closed.', 'Open.', [], predict)
+  assert.equal(claims[0].verdict, 'unsupported')
+  assert.deepEqual(claims[0].evidence, ['Open', 'Closed'])
 })

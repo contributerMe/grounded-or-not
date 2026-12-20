@@ -14,6 +14,7 @@ p{margin:6px 0 20px;color:#465e5e}
 section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,305px),1fr));gap:22px}
 label{display:block;font-weight:600}
 textarea,input{display:block;width:100%;font:400 16px/1.6 system-ui;color:inherit;border:1px solid #b7c3ba;background:#fffefa;border-radius:8px;padding:14px;margin:8px 0 14px;resize:vertical}
+select{font:inherit;margin:0 0 16px 8px;padding:6px}
 button{background:#153e3b;color:white;font:600 15px system-ui;padding:13px 20px;border:0;border-radius:7px;cursor:pointer}
 button:hover{background:#23605b}
 article{border-top:1px solid #c7cec7;padding:18px 0;overflow-wrap:anywhere}
@@ -24,15 +25,21 @@ article p{font-size:14px;margin:6px 0 0}
 h2{font:normal 28px Georgia;margin:32px 0 16px}
 </style>
 <main>
-<header><span>Policy check / 01</span><span>● Offline</span></header>
+<header><span>Policy check / 01</span><span>Local inference</span></header>
 <h1>Grounded or not?</h1>
-<p>Compare an answer with a policy. Use one fact per sentence for best results.</p>
+<p>Compare an answer with a reference. Use one fact per sentence for best results.</p>
 <form>
 <section>
-<label>Reference policy<textarea id="policy" rows="5" required>Pickup is free. Delivery costs ₹50. Returns are not allowed. A receipt is required.</textarea></label>
+<label>Reference text<textarea id="policy" rows="5" required>Pickup is free. Delivery costs ₹50. Returns are not allowed. A receipt is required.</textarea></label>
 <label>AI answer<textarea id="answer" rows="5" required>Pickup is free of charge and delivery costs ₹80. We offer coupons.</textarea></label>
 </section>
 <label>Required policy fact <small>optional</small><input id="fact" value="A receipt is required."></label>
+<label>Checker
+<select id="mode">
+<option value="rules">Offline rules</option>
+<option value="nli">Semantic (NLI)</option>
+</select></label>
+<p id="note" hidden>NLI runs in your browser. The first run downloads the runtime and a 164 MiB model.</p>
 <button>Check claims →</button>
 </form>
 <div id="results" aria-live="polite"></div>
@@ -48,22 +55,38 @@ function add(parent, tag, text) {
   parent.append(element)
   return element
 }
-function render() {
+async function render() {
+  const semantic = byId('mode').value === 'nli'
+  const run = semantic ? checkNLI : check
   const required = byId('fact').value.trim()
-  const {claims, missing} = check(byId('policy').value, byId('answer').value, required ? [required] : [])
+  const {claims, missing} = await run(byId('policy').value, byId('answer').value, required ? [required] : [])
   results.replaceChildren()
   const count = claims.filter(c => c.verdict === 'supported').length
   add(results, 'h2', count + ' of ' + claims.length + ' claims supported')
-  for (const {claim, verdict, evidence, reason} of claims) {
+  for (const {claim, verdict, evidence, reason, score} of claims) {
     const row = add(results, 'article', '')
     add(row, 'b', verdict).className = verdict
     add(row, 'strong', claim)
-    add(row, 'p', [reason, ...evidence].join(' · '))
+    add(row, 'p', [score == null ? reason : reason + ' (score ' + score.toFixed(3) + ')', ...evidence].join(' · '))
   }
   for (const fact of missing) add(results, 'p', 'Required fact missing or unverified — ' + fact)
 }
-form.oninput = () => results.replaceChildren()
-form.onsubmit = event => { event.preventDefault(); render() }
+form.oninput = () => {
+  byId('note').hidden = byId('mode').value !== 'nli'
+  results.replaceChildren()
+}
+form.onsubmit = async event => {
+  event.preventDefault()
+  for (const field of form.elements) field.disabled = true
+  results.textContent = 'Preparing checker and comparing claims…'
+  try {
+    await render()
+  } catch (error) {
+    results.textContent = 'Check failed. ' + error.message
+  } finally {
+    for (const field of form.elements) field.disabled = false
+  }
+}
 render()
 </script>
 </html>

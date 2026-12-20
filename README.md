@@ -1,6 +1,6 @@
 # Grounded or not?
 
-Check a support answer against a short English policy. Each claim gets a verdict, a reason and any matching evidence. Everything runs locally with no API keys or dependencies.
+Check a support answer against a short English policy. Each claim gets a verdict, a reason and any matching evidence. Both modes run locally without API keys. The default rules need no dependencies.
 
 ## Try it
 
@@ -18,7 +18,23 @@ node checker.js "Pickup is free. Delivery costs ₹50. A receipt is required." "
 
 The receipt requirement is also missing. The first two arguments are the reference and answer. Each extra argument marks a policy fact the answer must include. Without that list the checker makes no assumptions about completeness.
 
-## How it works
+## Semantic mode (NLI)
+
+In the browser, select **Semantic (NLI)** and click **Check claims**. For the CLI, install the locked dependencies once and use the flag below.
+
+```sh
+npm ci --ignore-scripts
+node checker.js --nli "Pickup is free." "We charge nothing for pickup. Pickup is not free."
+node evaluate.js --nli
+```
+
+The first run downloads [quantized DeBERTa v3 small](https://huggingface.co/Xenova/nli-deberta-v3-small) (about 164 MiB plus tokenizer files). Node caches it in `.cache/`. The browser loads Transformers.js from jsDelivr and downloads its own copy of the model from Hugging Face. Your text stays on the device.
+
+`await checkNLI(reference, answer, required)` uses the same clause splitter as the rules and skips synonym normalization. It pairs each reference clause (premise) with each claim (hypothesis). It keeps the strongest entailment and contradiction scoring at least 0.95. Either alone yields supported or contradicted respectively. Both together or neither yields unsupported. A required fact counts as covered when a supported claim entails it at the same cutoff.
+
+The cutoff is a heuristic chosen while testing. Model scores can be misleading. For example, the model approved “Delivery is free” from “Pickup is free” in a separate check. Unrelated sentences can also create false conflicts. Try short passages first. Each additional reference clause costs one model call per claim, and a pair over 512 tokens raises an error.
+
+## How the offline rules work
 
 1. Split sentences, lines, semicolons and simple joined clauses with their own subjects.
 2. Normalize case, articles, common contractions and a small set of equivalent phrases. Compare complete clauses in order. This keeps “free for members” from supporting an unconditional promise of free delivery.
@@ -39,4 +55,4 @@ Unlike `node --test`, this command reports mistakes without failing the run so w
 
 Unsupported means the rules could not verify the claim. It may still be true. For example, “We charge nothing for pickup” misses “Pickup is free.” Shared subjects, abbreviations, conditional statements and multiple amounts can confuse the rules. A changed number is only a heuristic for conflict. The checker cannot reason about overlapping ranges.
 
-With more time I would build a labeled set of paraphrases and near misses, then compare a sentence entailment model with this baseline. I would track false approvals separately because accepting an invented benefit can mislead customers.
+NLI scored 12/15 with zero false approvals out of ten on the same development set. It missed two paraphrases and treated “some” as contradicting “all.” I would next measure false approvals on unseen passages before adjusting the cutoff further.

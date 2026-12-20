@@ -52,15 +52,98 @@ function check(reference, answer, required = []) {
   return { claims, missing }
 }
 
+// Load only on the first semantic check. Reuse the weights across claims and runs.
+const NLI_THRESHOLD = 0.95
+let modelPromise
+async function loadNLI() {
+  const node = typeof module !== 'undefined'
+  const { AutoTokenizer, AutoModelForSequenceClassification, softmax, env } = node
+    ? await import('@huggingface/transformers')
+    : await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js')
+  env.allowLocalModels = false
+  if (node) env.cacheDir = require('node:path').join(__dirname, '.cache')
+  const name = 'Xenova/nli-deberta-v3-small'
+  const tokenizer = await AutoTokenizer.from_pretrained(name)
+  const model = await AutoModelForSequenceClassification.from_pretrained(name, { dtype: 'q8' })
+
+  return async (premise, hypothesis) => {
+    const inputs = tokenizer(premise, { text_pair: hypothesis })
+    if (inputs.input_ids.dims[1] > model.config.max_position_embeddings) {
+      throw new Error('Sentence pair exceeds the model limit. Split long sentences and retry.')
+    }
+    const { logits } = await model(inputs)
+    const scores = softmax(logits.data)
+    const score = Math.max(...scores)
+    return { label: model.config.id2label[scores.indexOf(score)], score }
+  }
+}
+
+async function checkNLI(reference, answer, required = [], predict) {
+  if (!predict) {
+    modelPromise ??= loadNLI().catch(error => {
+      modelPromise = undefined
+      throw error
+    })
+    predict = await modelPromise
+  }
+  const facts = clauses(reference)
+  const claims = []
+  for (const claim of clauses(answer)) {
+    const best = {}
+    for (const fact of facts) {
+      const { label, score } = await predict(fact, claim)
+      if (label !== 'neutral' && score >= NLI_THRESHOLD && score > (best[label]?.score ?? 0)) {
+        best[label] = { fact, score }
+      }
+    }
+    const { entailment, contradiction } = best
+    if (entailment && contradiction) {
+      claims.push({ claim, verdict: 'unsupported', reason: 'Conflicting NLI evidence',
+        evidence: [entailment.fact, contradiction.fact] })
+    } else if (entailment || contradiction) {
+      const { fact, score } = entailment || contradiction
+      claims.push({ claim, verdict: entailment ? 'supported' : 'contradicted',
+        reason: entailment ? 'NLI entailment' : 'NLI contradiction', score, evidence: [fact] })
+    } else {
+      claims.push({ claim, verdict: 'unsupported', reason: 'No decisive NLI evidence', evidence: [] })
+    }
+  }
+
+  // A supported claim must itself imply the required fact, in that direction.
+  const missing = []
+  for (const fact of required) {
+    let covered = false
+    for (const claim of claims) {
+      if (claim.verdict !== 'supported') continue
+      const { label, score } = await predict(claim.claim, fact)
+      if (label === 'entailment' && score >= NLI_THRESHOLD) {
+        covered = true
+        break
+      }
+    }
+    if (!covered) missing.push(fact)
+  }
+  return { claims, missing }
+}
+
 if (typeof module !== 'undefined') {
-  module.exports = { check }
+  module.exports = { check, checkNLI }
   if (require.main === module) {
-    const [reference, answer, ...required] = process.argv.slice(2)
+    const args = process.argv.slice(2)
+    const semantic = args[0] === '--nli'
+    if (semantic) args.shift()
+    const [reference, answer, ...required] = args
     if (answer === undefined) {
-      console.error('Usage: node checker.js "policy" "answer" ["required fact" ...]')
+      console.error('Usage: node checker.js [--nli] "reference" "answer" ["required fact" ...]')
       process.exitCode = 1
     } else {
-      console.log(JSON.stringify(check(reference, answer, required), null, 2))
+      const run = semantic ? checkNLI : check
+      Promise.resolve(run(reference, answer, required))
+        .then(result => console.log(JSON.stringify(result, null, 2)))
+        .catch(error => {
+          console.error(error.message)
+          process.exitCode = 1
+        })
     }
   }
 }
