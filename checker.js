@@ -125,22 +125,62 @@ async function evidenceIndex(facts, encode) {
   }
 }
 
-async function checkNLI(reference, answer, required = [], predict, encode = embed) {
-  if (!predict) {
-    modelPromise ??= loadNLI().catch(error => {
-      modelPromise = undefined
+// Load DeBERTa only if retrieval actually finds a candidate.
+async function predictPair(premise, hypothesis) {
+  modelPromise ??= loadNLI().catch(error => {
+    modelPromise = undefined
+    throw error
+  })
+  const predict = await modelPromise
+  return predict(premise, hypothesis)
+}
+
+// Cache in-flight work too. A failed inference must be retryable.
+function remember(run) {
+  const entries = new Map()
+  return (...args) => {
+    const key = JSON.stringify(args)
+    if (entries.has(key)) return entries.get(key)
+    if (entries.size >= 128) entries.delete(entries.keys().next().value)
+    const pending = Promise.resolve().then(() => run(...args)).catch(error => {
+      if (entries.get(key) === pending) entries.delete(key)
       throw error
     })
-    predict = await modelPromise
+    entries.set(key, pending)
+    return pending
   }
-  const retrieve = await evidenceIndex(clauses(reference), encode)
+}
+
+// Keep only the current reference in memory. Never persist user text to disk.
+let current
+async function sessionFor(reference, predict, encode) {
+  if (current?.reference === reference && current.predict === predict && current.encode === encode) {
+    return current.ready
+  }
+  const ready = evidenceIndex(clauses(reference), encode).then(retrieve => ({
+    retrieve: remember(retrieve),
+    infer: remember(predict)
+  }))
+  current = { reference, predict, encode, ready }
+  try {
+    return await ready
+  } catch (error) {
+    if (current?.ready === ready) current = undefined
+    throw error
+  }
+}
+
+async function checkNLI(reference, answer, required = [], predict = predictPair, encode = embed) {
+  const parts = clauses(answer)
+  if (!parts.length) return { claims: [], missing: [...required] }
+  const { retrieve, infer } = await sessionFor(reference, predict, encode)
   const claims = []
-  for (const claim of clauses(answer)) {
+  for (const claim of parts) {
     const best = {}
     let topCandidate
     const candidates = await retrieve(claim)
     for (const fact of candidates) {
-      const { label, score } = await predict(fact, claim)
+      const { label, score } = await infer(fact, claim)
       if (!topCandidate || score > topCandidate.score) {
         topCandidate = { label, score }
       }
@@ -171,7 +211,7 @@ async function checkNLI(reference, answer, required = [], predict, encode = embe
     let covered = false
     for (const claim of claims) {
       if (claim.verdict !== 'supported') continue
-      const { label, score } = await predict(claim.claim, fact)
+      const { label, score } = await infer(claim.claim, fact)
       if (label === 'entailment' && score >= ENTAILMENT_THRESHOLD) {
         covered = true
         break

@@ -41,7 +41,9 @@ node checker.js --nli "The physician purchased an automobile. A receipt is requi
 
 The first two arguments are the reference and answer. Each extra argument is a required fact. Both commands print JSON with `claims` and `missing`. The same functions are available in [checker.js](checker.js) as `check(reference, answer, required)` and `await checkNLI(reference, answer, required)`.
 
-**Downloads.** Both modes process your text locally. Semantic mode needs internet access on first use to download the quantized models from Hugging Face. DeBERTa uses about 233 MiB of weights and MiniLM adds about 22 MiB, plus tokenizer files. Node caches them in `.cache/`. The browser loads Transformers.js from jsDelivr and keeps a separate model cache. If disk space is tight, use just the CLI.
+**Downloads.** Both modes process your text locally. Semantic mode needs internet access on first use to download the quantized models from Hugging Face. DeBERTa uses about 233 MiB of weights and MiniLM adds about 22 MiB, plus tokenizer files. Node caches them in `.cache/`. The browser loads Transformers.js from jsDelivr and keeps a separate model cache. Storage limits, private browsing or clearing site data can cause another download. If disk space is tight, use just the CLI.
+
+**Repeat checks.** Keep the tab open while trying different answers against the same reference. The checker reuses the reference vectors and remembers up to 128 retrievals and 128 model predictions in memory. Changing the reference on the next semantic check replaces this cache. Reloading clears the in-memory work, but the browser can still reuse downloaded model files. Separate CLI invocations share only the files. DeBERTa loads only when there is evidence to check.
 
 ## Approach, baselines, and progression
 

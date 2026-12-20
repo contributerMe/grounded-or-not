@@ -127,3 +127,64 @@ test('Local models retrieve a paraphrase with no shared content words',
     assert.equal(claims[0].verdict, 'supported')
     assert.deepEqual(claims[0].evidence, ['The physician purchased an automobile'])
   })
+
+test('Repeated checks share work, edited answers reuse the reference, and edits invalidate it', async () => {
+  const encoded = []
+  const pairs = []
+  const encode = texts => {
+    encoded.push(texts)
+    return texts.map(() => [1, 0])
+  }
+  const predict = (a, b) => {
+    pairs.push([a, b])
+    return { label: 'entailment', score: 0.99 }
+  }
+  const run = (ref, answer, required = []) => checkNLI(ref, answer, required, predict, encode)
+  const ref = 'One. Two.'
+  const [first, second] = await Promise.all([run(ref, 'Alpha'), run(ref, 'Alpha')])
+  first.claims[0].evidence.pop()
+  assert.deepEqual(second.claims[0].evidence, ['One'])
+  await run(ref, 'Alpha. Beta.', ['Gamma'])
+  assert.deepEqual(encoded, [['One', 'Two'], ['Alpha'], ['Beta']])
+  assert.deepEqual(pairs, [['One', 'Alpha'], ['Two', 'Alpha'], ['One', 'Beta'], ['Two', 'Beta'], ['Alpha', 'Gamma']])
+  const changed = await run('Three. Four.', 'Alpha')
+  assert.deepEqual(changed.claims[0].evidence, ['Three'])
+  assert.deepEqual(encoded.slice(-2), [['Three', 'Four'], ['Alpha']])
+})
+
+test('Failed reference, query and NLI computations can be retried', async () => {
+  let attempts = 0
+  const encode = texts => {
+    if ([1, 3].includes(++attempts)) throw Error('encoder unavailable')
+    return texts.map(() => [1, 0])
+  }
+  let failed = false
+  const predict = () => {
+    if (!failed) {
+      failed = true
+      throw Error('model unavailable')
+    }
+    return { label: 'neutral', score: 0.99 }
+  }
+  const run = () => checkNLI('One. Two.', 'Three.', [], predict, encode)
+  await assert.rejects(run, /encoder unavailable/)
+  await assert.rejects(run, /encoder unavailable/)
+  await assert.rejects(run, /model unavailable/)
+  assert.equal((await run()).claims[0].verdict, 'unsupported')
+})
+
+test('The prediction cache evicts old pairs and separates different predictors', async () => {
+  let calls = 0
+  const predict = () => {
+    calls++
+    return { label: 'neutral', score: 1 }
+  }
+  const run = text => checkNLI('One', text, [], predict)
+  await run(Array.from({ length: 129 }, (_, i) => String(i)).join('. '))
+  await run('128')
+  assert.equal(calls, 129)
+  await run('0')
+  assert.equal(calls, 130)
+  const other = await checkNLI('One', '0', [], () => ({ label: 'contradiction', score: 1 }))
+  assert.equal(other.claims[0].verdict, 'contradicted')
+})
