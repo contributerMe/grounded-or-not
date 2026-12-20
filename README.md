@@ -27,6 +27,14 @@ The receipt requirement is also missing. The first two arguments are the referen
 
 The exported function is `check(reference, answer, required = [])`. It returns `{ claims, missing }`. Run **node --test** for the five example cases and regression tests.
 
+## Semantic evaluation
+
+Run `node evaluate.js` to see missed cases and compare checker versions. Five fictional passages each have one supported claim, one contradiction and one claim with insufficient evidence. The expected labels are used only for scoring. Each call to the checker receives just the passage and a single answer.
+
+The original rules got 8 of 15 verdicts right. They recognized 1 of 5 supported claims, 2 of 5 contradictions and all 5 claims with insufficient evidence. They falsely approved 0 of the 10 claims that lacked support. This small sample illustrates failure modes and cannot estimate accuracy on Wikipedia.
+
+Unlike `node --test`, this command reports mistakes without failing the run so we can compare results before and after a change.
+
 ## Limits and next step
 
 Unsupported means the rules could not verify the claim. It may still be true. For example, “We charge nothing for pickup” misses “Pickup is free.” Shared subjects, abbreviations, conditional statements and multiple amounts can confuse the rules. A changed number is only a heuristic for conflict. The checker cannot reason about overlapping ranges.
