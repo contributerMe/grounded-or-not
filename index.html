@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Grounded or not?</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f6f5ee;color:#192f30;font:16px/1.55 system-ui;margin:0}
+main{max-width:990px;margin:auto;padding:5vw 5%}
+header{display:flex;justify-content:space-between;border-bottom:1px solid #bdc7bf;padding-bottom:14px}
+header,b,small{font:600 12px/1.5 monospace;text-transform:uppercase;letter-spacing:1px}
+h1{font:normal clamp(42px,7vw,76px)/1.1 Georgia;margin:32px 0 10px;letter-spacing:-2px}
+p{margin:6px 0 20px;color:#465e5e}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,305px),1fr));gap:22px}
+label{display:block;font-weight:600}
+textarea,input{display:block;width:100%;font:400 16px/1.6 system-ui;color:inherit;border:1px solid #b7c3ba;background:#fffefa;border-radius:8px;padding:14px;margin:8px 0 14px;resize:vertical}
+button{background:#153e3b;color:white;font:600 15px system-ui;padding:13px 20px;border:0;border-radius:7px;cursor:pointer}
+button:hover{background:#23605b}
+article{border-top:1px solid #c7cec7;padding:18px 0;overflow-wrap:anywhere}
+b{display:inline-block;background:#f3e7bf;color:#694807;padding:4px 9px;border-radius:4px;margin:0 12px 6px 0}
+.supported{color:#11573f;background:#d6eddd}
+.contradicted{color:#922e24;background:#ffded8}
+article p{font-size:14px;margin:6px 0 0}
+h2{font:normal 28px Georgia;margin:32px 0 16px}
+</style>
+<main>
+<header><span>Policy check / 01</span><span>● Offline</span></header>
+<h1>Grounded or not?</h1>
+<p>Compare an answer with a policy. Use one fact per sentence for best results.</p>
+<form>
+<section>
+<label>Reference policy<textarea id="policy" rows="5" required>Pickup is free. Delivery costs ₹50. Returns are not allowed. A receipt is required.</textarea></label>
+<label>AI answer<textarea id="answer" rows="5" required>Pickup is free of charge and delivery costs ₹80. We offer coupons.</textarea></label>
+</section>
+<label>Required policy fact <small>optional</small><input id="fact" value="A receipt is required."></label>
+<button>Check claims →</button>
+</form>
+<div id="results" aria-live="polite"></div>
+</main>
+<script src="checker.js"></script>
+<script>
+const byId = id => document.getElementById(id)
+const form = document.querySelector('form')
+const results = byId('results')
+function add(parent, tag, text) {
+  const element = document.createElement(tag)
+  element.textContent = text
+  parent.append(element)
+  return element
+}
+function render() {
+  const required = byId('fact').value.trim()
+  const {claims, missing} = check(byId('policy').value, byId('answer').value, required ? [required] : [])
+  results.replaceChildren()
+  const count = claims.filter(c => c.verdict === 'supported').length
+  add(results, 'h2', count + ' of ' + claims.length + ' claims supported')
+  for (const {claim, verdict, evidence, reason} of claims) {
+    const row = add(results, 'article', '')
+    add(row, 'b', verdict).className = verdict
+    add(row, 'strong', claim)
+    add(row, 'p', [reason, ...evidence].join(' · '))
+  }
+  for (const fact of missing) add(results, 'p', 'Required fact missing or unverified — ' + fact)
+}
+form.oninput = () => results.replaceChildren()
+form.onsubmit = event => { event.preventDefault(); render() }
+render()
+</script>
+</html>

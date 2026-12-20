@@ -1,0 +1,66 @@
+// Use complete clauses so a matching phrase cannot silently drop a condition.
+function clauses(text) {
+  return text.split(/(?:[.!?](?=\s|$)|[;\n]|\s+(?:and|but)\s+(?=(?:you|we|they|[\w-]+s?)\s+(?:is|are|can|must|will|costs?|takes?)\b))/i)
+    .map(s => s.trim().replace(/^[-*•]\s+/, '').replace(/,$/, ''))
+    .filter(s => /[\p{L}\d]/u.test(s))
+}
+
+function normalize(text) {
+  return text.toLowerCase()
+    .replace(/’/g, "'")
+    .replace(/\b(can't|cannot)\b/g, 'can not')
+    .replace(/\b(is|are|do|does)n't\b/g, '$1 not')
+    .replace(/\b(?:at no cost|free of charge)\b/g, 'free')
+    .replace(/\b(?:permitted|allowed)\b/g, 'allowed')
+    .replace(/\b(?:prohibited|forbidden)\b/g, 'not allowed')
+    .replace(/\b(?:a|an|the)\s+/g, '')
+    .replace(/\s+/g, ' ').trim()
+}
+
+function conflict(a, b) {
+  if (a === b) return
+  const positive = s => s.replace(/\b(is|are|can|do|does|will) not /, '$1 ')
+  if (positive(a) === positive(b)) return 'Opposite polarity'
+  // Only treat a changed value as a conflict in a single fixed-value statement.
+  const fixed = /\b(?:costs?|takes?|lasts?|is|are|expires? after) [₹$€£]?\d+(?:\.\d+)?\b/
+  const number = /\d+(?:\.\d+)?/g
+  if (fixed.test(a) && a.match(number).length === 1 &&
+      a.replace(number, '#') === b.replace(number, '#') &&
+      Number(a.match(number)[0]) !== Number(b.match(number)[0])) {
+    return 'Different stated value'
+  }
+}
+
+function check(reference, answer, required = []) {
+  const facts = clauses(reference).map(text => ({ text, key: normalize(text) }))
+  const claims = clauses(answer).map(claim => {
+    const key = normalize(claim)
+    const match = facts.find(f => f.key === key)
+    const opposite = facts.find(f => conflict(key, f.key))
+    if (match && opposite) {
+      return { claim, verdict: 'unsupported', reason: 'Conflicting policy statements',
+        evidence: [match.text, opposite.text] }
+    }
+    if (match) return { claim, verdict: 'supported', reason: 'Normalized match', evidence: [match.text] }
+    if (opposite) return { claim, verdict: 'contradicted',
+      reason: conflict(key, opposite.key), evidence: [opposite.text] }
+    return { claim, verdict: 'unsupported', reason: 'No matching policy clause', evidence: [] }
+  })
+  // Required facts are explicitly selected by the caller, never inferred.
+  const covered = new Set(claims.filter(c => c.verdict === 'supported').map(c => normalize(c.claim)))
+  const missing = required.filter(f => !covered.has(normalize(f.trim().replace(/[.!?]$/, ''))))
+  return { claims, missing }
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = { check }
+  if (require.main === module) {
+    const [reference, answer, ...required] = process.argv.slice(2)
+    if (answer === undefined) {
+      console.error('Usage: node checker.js "policy" "answer" ["required fact" ...]')
+      process.exitCode = 1
+    } else {
+      console.log(JSON.stringify(check(reference, answer, required), null, 2))
+    }
+  }
+}
