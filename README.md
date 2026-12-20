@@ -43,29 +43,74 @@ The first two arguments are the reference and answer. Each extra argument is a r
 
 **Downloads.** Both modes process your text locally. Semantic mode needs internet access on first use to download the quantized models from Hugging Face. DeBERTa uses about 233 MiB of weights and MiniLM adds about 22 MiB, plus tokenizer files. Node caches them in `.cache/`. The browser loads Transformers.js from jsDelivr and keeps a separate model cache. If disk space is tight, use just the CLI.
 
-## How the checker evolved
+## Approach, baselines, and progression
 
-### Starting with a baseline
+Each iteration targeted a specific failure mode uncovered by the previous step, while keeping **false approvals** (marking a contradicted or unsupported claim as supported) at zero.
 
-I started with rules because I wanted to be able to trace each verdict back to a line of text. The checker splits sentences and some joined clauses, normalizes wording and compares complete clauses. It catches changes like “allowed” to “not allowed” and simple price changes. Comparing the whole clause also helps keep “free for members” from turning into a promise of free service for everyone.
+### Evaluation setup
 
-Then I tried “We charge nothing for pickup.” The rules missed it. I could have added another phrase replacement, but that wouldn't help much on an unfamiliar article.
+Five fictional passages live in [evaluate.js](evaluate.js) so the checker has to rely on the supplied text instead of memorized facts. Each passage pairs with three single-claim answers — one **supported**, one **contradicted**, and one **unsupported** — for **15 claims** total (10 non-supported claims where a false approval can happen).
 
-To measure the gap, I put five fictional passages in [evaluate.js](evaluate.js). Each has three claims, one supported, one contradicted and one with too little evidence. The rules got **8 of 15** right. They correctly rejected all five claims with insufficient evidence, but recognized only one of the five supported claims.
+I evaluated two settings:
+- **Individual passages:** each claim is checked only against its own 2-sentence passage.
+- **Combined passages (`--distractors`):** all five passages are concatenated into one document, forcing the checker to ignore unrelated sentences.
 
-### Why natural language inference?
+### Step 1 — Rule-based baseline
 
-“Pickup is free” and “Pickup is **not** free” are about the same thing. A similarity search should bring those sentences together. The checker still needs to decide whether they agree.
+I started with deterministic rules (`check` in [checker.js](checker.js)) so every verdict traces directly to an exact clause:
+- Split text on sentences, lines, semicolons, and simple joined clauses with their own subjects.
+- Normalize case, articles, contractions, and a small set of equivalent phrases (`free of charge` → `free`, `prohibited` → `not allowed`).
+- Compare complete clauses so a qualifier like “free for members” cannot support an unconditional claim like “free.”
+- Flag contradictions only on opposite polarity or a single changed numeric value in fixed-value statements (`costs`, `takes`, `lasts`, `is`, `are`, `expires after`).
 
-That's where natural language inference (NLI) comes in. [DeBERTa](https://huggingface.co/Xenova/DeBERTa-v3-base-mnli-fever-anli) reads a reference clause and an answer claim together and scores three possible relationships — entailment, contradiction and neutral. The first small model got 12/15. Switching to the base model trained on MNLI, FEVER and ANLI brought that to 14/15.
+On [evaluate.js](evaluate.js), the rules scored **8/15** with **0/10** false approvals: **5/5** unsupported, **2/5** contradicted, and **1/5** supported. They missed paraphrases like “We charge nothing for pickup,” swapped subject/object contradictions (“Sol defeated Mira”), and numeric verbs outside the regex (“opened in 1985”). Adding more phrase replacements wouldn't generalize to unfamiliar text.
 
-### Why add embeddings?
+### Step 2 — Natural language inference (`DeBERTa-v3-small`)
 
-I combined the five passages into one document and ran the same claims again. Comparing every claim against every clause dropped the score to **7/15**. An unrelated sentence could produce a confident contradiction and cancel out good evidence.
+Topic similarity alone cannot separate “Pickup is free” from “Pickup is **not** free.” Both sentences talk about the same thing, so the checker still needs a model that decides agreement vs. contradiction.
 
-Ranking clauses by shared words brought the score back to 14/15. But how do you find “The physician purchased an automobile” when the claim is “A doctor bought a car”? The two sentences share no content words.
+I added an optional `--nli` mode using quantized [`Xenova/nli-deberta-v3-small`](https://huggingface.co/Xenova/nli-deberta-v3-small) (~164 MiB plus tokenizer files). It skips synonym normalization, pairs each reference clause (premise) with each claim (hypothesis), and accepts `entailment` or `contradiction` only at confidence ≥ **0.95**.
 
-[MiniLM](https://huggingface.co/Xenova/all-MiniLM-L6-v2) found that paraphrase in a separate test. It tied the word-based ranker on the original examples. The reason to keep it was the ability to find evidence across different wording.
+- **Result:** **12/15** on individual passages (**0/10** false approvals).
+- **Failure modes:** missed two paraphrases, treated “some” as contradicting “all,” and approved “Delivery is free” from “Pickup is free” in a separate check.
+
+### Step 3 — Stronger NLI model (`DeBERTa-v3-base-mnli-fever-anli`)
+
+Keeping the same `0.95` threshold and decision logic, I swapped in quantized [`Xenova/DeBERTa-v3-base-mnli-fever-anli`](https://huggingface.co/Xenova/DeBERTa-v3-base-mnli-fever-anli) (~233 MiB plus ~8 MiB of tokenizer files), trained on MNLI, FEVER, and ANLI.
+
+- **Result:** **14/15** on individual passages (**0/10** false approvals).
+- **Improvement:** fixed the “Delivery is free” vs. “Pickup is free” false approval and handled the “some” vs. “all” case.
+- **Remaining miss:** “No photographs are kept in the Vela archive.”
+
+### Step 4 — Distractor stress test & lexical retrieval (IDF)
+
+Next, I ran all five passages together with `--distractors`. Pairing every claim against every clause dropped accuracy from **14/15** to **7/15** (**0/10** false approvals): unrelated sentences occasionally triggered high-confidence false contradictions that cancelled out genuine supporting evidence.
+
+To filter irrelevant clauses before NLI, I added an **inverse document frequency (IDF)** word-overlap ranker:
+- Ignore common English stopwords only while ranking — NLI still reads the original wording, including negation.
+- Pass up to **3** clauses scoring at least **50%** of the best positive overlap score (or return `unsupported` if there is no overlap).
+- Send tiny references (1 clause, or up to 3 clauses with at most one content word each) straight to NLI.
+
+- **Result:** restored `--distractors` from **7/15** back to **14/15** (**0/10** false approvals).
+- **Failure mode:** lexical overlap cannot retrieve paraphrases that share no content words (e.g., matching “A doctor bought a car” to “The physician purchased an automobile”).
+
+### Step 5 — Dense retrieval (`all-MiniLM-L6-v2`)
+
+To close the zero-overlap gap, I replaced the IDF ranker with quantized [`Xenova/all-MiniLM-L6-v2`](https://huggingface.co/Xenova/all-MiniLM-L6-v2) (~22 MiB plus tokenizer files). Reference clauses are deduplicated, embedded once per check in batches of 16, and mean-pooled/normalized so dot products equal cosine similarity.
+
+- **Result:** **14/15** on both individual and combined passages (**0/10** false approvals), tying IDF on the development set while retrieving “The physician purchased an automobile” for “A doctor bought a car” (verified by the `TEST_MODELS=1` test).
+
+### Baseline comparison
+
+| Stage | Individual | Combined (`--distractors`) | False approvals | Key takeaway |
+| --- | ---: | ---: | ---: | --- |
+| Rules baseline (`check`) | 8/15 | — | 0/10 | Traceable and safe, misses paraphrases and structural conflicts |
+| `DeBERTa-v3-small`, all pairs | 12/15 | — | 0/10 | Handles simple paraphrases; false approval on “Delivery” vs. “Pickup” |
+| `DeBERTa-v3-base`, all pairs | 14/15 | 7/15 | 0/10 | Stronger reasoning, but unrelated clauses trigger false conflicts |
+| `DeBERTa-v3-base` + IDF retrieval | — | 14/15 | 0/10 | Recovers from distractors; misses zero-overlap paraphrases |
+| `DeBERTa-v3-base` + `MiniLM` (current) | **14/15** | **14/15** | **0/10** | Matches IDF on dev set and retrieves zero-overlap paraphrases |
+
+`—` indicates a setting not recorded separately at that intermediate commit. The development set contains 15 reused examples; it is useful for catching regressions between steps, not for estimating real-world error rates on unseen documents.
 
 ## How semantic mode works
 
@@ -73,29 +118,21 @@ Ranking clauses by shared words brought the score back to 14/15. But how do you 
 
 [Editable Excalidraw source](docs/design.excalidraw) · [Full-size diagram](docs/design.svg)
 
-1. **Find evidence.** MiniLM encodes distinct reference clauses once per check, in batches of 16. For each claim, keep up to three clauses whose cosine similarity reaches both 0.35 and 75% of the best match. A single reference clause goes straight to DeBERTa.
-2. **Decide the verdict.** Count entailment or contradiction only when it wins with a score of at least 0.95. If both have qualifying evidence, return unsupported with both excerpts for review. If neither qualifies, or retrieval finds nothing, return unsupported.
-3. **Check omissions.** For each required fact, ask whether a supported answer claim implies it. If none does, add it to `missing`.
+1. **Find evidence.** MiniLM encodes distinct reference clauses once per check, in batches of 16. For each claim, keep up to three clauses whose cosine similarity reaches both `0.35` and `75%` of the best match. A single reference clause goes straight to DeBERTa.
+2. **Decide the verdict.** Count entailment or contradiction only when it wins with a score of at least `0.95`. If both have qualifying evidence, return `unsupported` with both excerpts for review. If neither qualifies, or retrieval finds nothing, return `unsupported`.
+3. **Check omissions.** For each required fact, ask whether a supported answer claim implies it (premise = claim, hypothesis = required fact). If none does, add it to `missing`.
 
 ## Reproduce the checks
 
 ```sh
 node --test                            # Offline tests
 TEST_MODELS=1 node --test              # Include the real-model paraphrase test
-node evaluate.js                       # Rules baseline
-node evaluate.js --nli                 # One passage at a time
-node evaluate.js --nli --distractors   # All five passages together
+node evaluate.js                       # Rules baseline (8/15)
+node evaluate.js --nli                 # MiniLM + DeBERTa, one passage at a time (14/15)
+node evaluate.js --nli --distractors   # MiniLM + DeBERTa, all five passages together (14/15)
 ```
 
-The evaluation commands print mistakes so you can compare versions. The test suite fails on regressions.
-
-| Current checker | Correct verdicts | False approvals |
-| --- | ---: | ---: |
-| Rules, individual passages | 8/15 | 0/10 |
-| MiniLM + DeBERTa, individual passages | 14/15 | 0/10 |
-| MiniLM + DeBERTa, combined passages | 14/15 | 0/10 |
-
-A false approval means the checker marked a contradicted or unsupported claim as supported. These are 15 development examples reused while building the checker. They tell us little about how often it will make mistakes on a new Wikipedia article.
+The evaluation commands print mistakes so you can compare versions. The test suite fails on regressions. Intermediate snapshots (`DeBERTa-v3-small`, all-pairs `DeBERTa-v3-base`, and IDF retrieval) are recorded in the git history (`aa625c1`, `f203b17`, `86b01a6`).
 
 ## Where it still gets things wrong
 
