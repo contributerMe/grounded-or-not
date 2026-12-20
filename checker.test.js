@@ -56,10 +56,11 @@ test('NLI keeps contradictions, neutral results and uncertain predictions distin
   const predictions = [
     { label: 'contradiction', score: 0.99 },
     { label: 'neutral', score: 0.99 },
-    { label: 'entailment', score: 0.7 }
+    { label: 'entailment', score: 0.55 }
   ]
   const result = await checkNLI('A.', 'B. C. D.', ['B'], async () => predictions.shift())
   assert.deepEqual(result.claims.map(c => c.verdict), ['contradicted', 'unsupported', 'unsupported'])
+  assert.equal(result.claims[2].reason, 'No decisive NLI evidence (best: entailment 0.550)')
   assert.deepEqual(result.missing, ['B'])
 })
 
