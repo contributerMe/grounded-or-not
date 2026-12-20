@@ -55,13 +55,19 @@ function check(reference, answer, required = []) {
 // Load only on the first semantic check. Reuse the weights across claims and runs.
 const NLI_THRESHOLD = 0.95
 let modelPromise
-async function loadNLI() {
+async function transformers() {
   const node = typeof module !== 'undefined'
-  const { AutoTokenizer, AutoModelForSequenceClassification, softmax, env } = node
+  const runtime = node
     ? await import('@huggingface/transformers')
     : await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js')
+  const { env } = runtime
   env.allowLocalModels = false
   if (node) env.cacheDir = require('node:path').join(__dirname, '.cache')
+  return runtime
+}
+
+async function loadNLI() {
+  const { AutoTokenizer, AutoModelForSequenceClassification, softmax } = await transformers()
   const name = 'Xenova/DeBERTa-v3-base-mnli-fever-anli'
   const tokenizer = await AutoTokenizer.from_pretrained(name)
   const model = await AutoModelForSequenceClassification.from_pretrained(name, { dtype: 'q8' })
@@ -78,41 +84,45 @@ async function loadNLI() {
   }
 }
 
-// Rank passages by shared words, giving rarer terms more weight.
-// Only the retrieval step ignores function words. NLI sees the original clauses.
-function evidenceIndex(facts) {
-  const terms = text => new Set(text.toLowerCase()
-    .replace(/\b(a|an|the|is|are|was|were|be|been|of|in|on|at|to|for|by|and|or|not|no|it|its|we|they|do|does|did|has|have|had)\b/g, ' ')
-    .match(/[\p{L}\p{N}]+/gu))
-  const frequency = new Map()
-  const entries = [...new Set(facts)].map(fact => {
-    const words = terms(fact)
-    for (const word of words) frequency.set(word, (frequency.get(word) || 0) + 1)
-    return { fact, words }
-  })
+let encoderPromise
+async function loadEncoder() {
+  const { pipeline } = await transformers()
+  return pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', { dtype: 'q8' })
+}
 
-  // Single premises and terse lists like "Open. Closed." lack context for ranking.
-  const limit = 3
-  const terse = entries.length <= limit && entries.every(entry => entry.words.size <= 1)
-  return claim => {
-    if (entries.length <= 1 || terse) return entries.map(entry => entry.fact)
-    const query = terms(claim)
-    const ranked = []
-    for (const { fact, words } of entries) {
-      let score = 0
-      for (const word of query) {
-        if (words.has(word)) score += Math.log(1 + entries.length / frequency.get(word))
-      }
-      if (score > 0) ranked.push({ fact, score })
-    }
-    ranked.sort((a, b) => b.score - a.score)
-    return ranked.slice(0, limit)
-      .filter(entry => entry.score >= ranked[0].score / 2)
-      .map(entry => entry.fact)
+async function embed(texts) {
+  encoderPromise ??= loadEncoder().catch(error => {
+    encoderPromise = undefined
+    throw error
+  })
+  const encoder = await encoderPromise
+  const output = await encoder(texts, { pooling: 'mean', normalize: true })
+  return output.tolist()
+}
+
+async function evidenceIndex(facts, encode) {
+  const unique = [...new Set(facts)]
+  if (unique.length <= 1) return () => unique
+
+  // Bound memory for long documents and reuse the vectors across all claims.
+  const vectors = []
+  for (let i = 0; i < unique.length; i += 16) {
+    vectors.push(...await encode(unique.slice(i, i + 16)))
+  }
+
+  return async claim => {
+    const [query] = await encode([claim])
+    // Unit vectors make the dot product equal to cosine similarity.
+    const ranked = vectors.map((vector, i) => ({
+      fact: unique[i],
+      similarity: vector.reduce((sum, value, j) => sum + value * query[j], 0)
+    })).sort((a, b) => b.similarity - a.similarity)
+    const cutoff = Math.max(0.35, ranked[0].similarity * 0.75)
+    return ranked.slice(0, 3).filter(item => item.similarity >= cutoff).map(item => item.fact)
   }
 }
 
-async function checkNLI(reference, answer, required = [], predict) {
+async function checkNLI(reference, answer, required = [], predict, encode = embed) {
   if (!predict) {
     modelPromise ??= loadNLI().catch(error => {
       modelPromise = undefined
@@ -120,11 +130,11 @@ async function checkNLI(reference, answer, required = [], predict) {
     })
     predict = await modelPromise
   }
-  const retrieve = evidenceIndex(clauses(reference))
+  const retrieve = await evidenceIndex(clauses(reference), encode)
   const claims = []
   for (const claim of clauses(answer)) {
     const best = {}
-    const candidates = retrieve(claim)
+    const candidates = await retrieve(claim)
     for (const fact of candidates) {
       const { label, score } = await predict(fact, claim)
       if (label !== 'neutral' && score >= NLI_THRESHOLD && score > (best[label]?.score ?? 0)) {
@@ -140,7 +150,7 @@ async function checkNLI(reference, answer, required = [], predict) {
       claims.push({ claim, verdict: entailment ? 'supported' : 'contradicted',
         reason: entailment ? 'NLI entailment' : 'NLI contradiction', score, evidence: [fact] })
     } else {
-      claims.push({ claim, verdict: 'unsupported', reason: candidates.length ? 'No decisive NLI evidence' : 'No matching evidence terms',
+      claims.push({ claim, verdict: 'unsupported', reason: candidates.length ? 'No decisive NLI evidence' : 'No similar evidence found',
         evidence: [] })
     }
   }
