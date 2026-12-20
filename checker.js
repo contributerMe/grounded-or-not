@@ -78,6 +78,40 @@ async function loadNLI() {
   }
 }
 
+// Rank passages by shared words, giving rarer terms more weight.
+// Only the retrieval step ignores function words. NLI sees the original clauses.
+function evidenceIndex(facts) {
+  const terms = text => new Set(text.toLowerCase()
+    .replace(/\b(a|an|the|is|are|was|were|be|been|of|in|on|at|to|for|by|and|or|not|no|it|its|we|they|do|does|did|has|have|had)\b/g, ' ')
+    .match(/[\p{L}\p{N}]+/gu))
+  const frequency = new Map()
+  const entries = [...new Set(facts)].map(fact => {
+    const words = terms(fact)
+    for (const word of words) frequency.set(word, (frequency.get(word) || 0) + 1)
+    return { fact, words }
+  })
+
+  // Single premises and terse lists like "Open. Closed." lack context for ranking.
+  const limit = 3
+  const terse = entries.length <= limit && entries.every(entry => entry.words.size <= 1)
+  return claim => {
+    if (entries.length <= 1 || terse) return entries.map(entry => entry.fact)
+    const query = terms(claim)
+    const ranked = []
+    for (const { fact, words } of entries) {
+      let score = 0
+      for (const word of query) {
+        if (words.has(word)) score += Math.log(1 + entries.length / frequency.get(word))
+      }
+      if (score > 0) ranked.push({ fact, score })
+    }
+    ranked.sort((a, b) => b.score - a.score)
+    return ranked.slice(0, limit)
+      .filter(entry => entry.score >= ranked[0].score / 2)
+      .map(entry => entry.fact)
+  }
+}
+
 async function checkNLI(reference, answer, required = [], predict) {
   if (!predict) {
     modelPromise ??= loadNLI().catch(error => {
@@ -86,11 +120,12 @@ async function checkNLI(reference, answer, required = [], predict) {
     })
     predict = await modelPromise
   }
-  const facts = clauses(reference)
+  const retrieve = evidenceIndex(clauses(reference))
   const claims = []
   for (const claim of clauses(answer)) {
     const best = {}
-    for (const fact of facts) {
+    const candidates = retrieve(claim)
+    for (const fact of candidates) {
       const { label, score } = await predict(fact, claim)
       if (label !== 'neutral' && score >= NLI_THRESHOLD && score > (best[label]?.score ?? 0)) {
         best[label] = { fact, score }
@@ -105,7 +140,8 @@ async function checkNLI(reference, answer, required = [], predict) {
       claims.push({ claim, verdict: entailment ? 'supported' : 'contradicted',
         reason: entailment ? 'NLI entailment' : 'NLI contradiction', score, evidence: [fact] })
     } else {
-      claims.push({ claim, verdict: 'unsupported', reason: 'No decisive NLI evidence', evidence: [] })
+      claims.push({ claim, verdict: 'unsupported', reason: candidates.length ? 'No decisive NLI evidence' : 'No matching evidence terms',
+        evidence: [] })
     }
   }
 

@@ -40,9 +40,13 @@ async function evaluate(run) {
   let correct = 0
   let falseApprovals = 0
   for (const example of examples) {
+    // Mix in the other passages without changing any expected verdicts.
+    const reference = process.argv.includes('--distractors')
+      ? examples.map(item => item.reference).join(' ')
+      : example.reference
     for (const expected of labels) {
       const answer = example[expected]
-      const { claims } = await run(example.reference, answer)
+      const { claims } = await run(reference, answer)
       const actual = claims.map(c => c.verdict).join(', ') || 'no claims'
       if (actual === expected) {
         correct++

@@ -26,13 +26,18 @@ In the browser, select **Semantic (NLI)** and click **Check claims**. For the CL
 npm ci --ignore-scripts
 node checker.js --nli "Pickup is free." "We charge nothing for pickup. Pickup is not free."
 node evaluate.js --nli
+node evaluate.js --nli --distractors
 ```
 
 The first run downloads [8-bit DeBERTa-v3-base-mnli-fever-anli](https://huggingface.co/Xenova/DeBERTa-v3-base-mnli-fever-anli) (about 233 MiB plus 8 MiB of tokenizer files). Node caches it in `.cache/`. The browser loads Transformers.js from jsDelivr and downloads its own copy of the model from Hugging Face. Your text stays on the device. Use just the CLI to avoid a second model download.
 
-`await checkNLI(reference, answer, required)` uses the same clause splitter as the rules and skips synonym normalization. It pairs each reference clause (premise) with each claim (hypothesis). It keeps the strongest entailment and contradiction scoring at least 0.95. Either alone yields supported or contradicted respectively. Both together or neither yields unsupported. A required fact counts as covered when a supported claim entails it at the same cutoff.
+`await checkNLI(reference, answer, required)` uses the same clause splitter as the rules and skips synonym normalization. It ranks unique reference clauses by shared words, giving more weight to terms that occur in fewer clauses (inverse document frequency). Common English words are ignored only for ranking. The model sees the original wording, including negation.
 
-The cutoff is a heuristic chosen while testing. Model scores can be misleading. For example, the model called “The museum is closed on Tuesdays” a contradiction of “The museum is closed on Mondays,” even though both could be true. Unrelated sentences can also cause false contradictions. Try short passages first. Each additional reference clause costs one model call per claim, and a pair over 512 tokens raises an error.
+For each claim, the checker selects up to three clauses with at least half the best positive score. With no overlap it returns unsupported. A single clause or a list of up to three clauses with at most one content word each goes straight to NLI because there is little to rank.
+
+The model compares each selected clause (premise) with the claim (hypothesis). The checker keeps the strongest entailment and contradiction scoring at least 0.95. Either alone yields supported or contradicted respectively. Both together or neither yields unsupported. A required fact counts as covered when a supported claim entails it at the same cutoff.
+
+The cutoff is a heuristic chosen while testing. Model scores can be misleading. For example, the model called “The museum is closed on Tuesdays” a contradiction of “The museum is closed on Mondays,” even though both could be true. Unrelated sentences can also cause false contradictions. Retrieval can miss paraphrases with no shared terms or conflicting evidence outside the top three. A pair over 512 tokens raises an error.
 
 ## How the offline rules work
 
@@ -55,4 +60,4 @@ Unlike `node --test`, this command reports mistakes without failing the run so w
 
 Unsupported means the rules could not verify the claim. It may still be true. For example, “We charge nothing for pickup” misses “Pickup is free.” Shared subjects, abbreviations, conditional statements and multiple amounts can confuse the rules. A changed number is only a heuristic for conflict. The checker cannot reason about overlapping ranges.
 
-With the same 0.95 cutoff, DeBERTa-v3-base-mnli-fever-anli scored 14/15 on the development set, up from 12/15 for DeBERTa-v3-small. Both had zero false approvals out of ten. The new model missed the paraphrase “No photographs are kept in the Vela archive.” In a separate check, it correctly marked “Delivery is free” as unsupported given “Pickup is free.” I would next test how adding unrelated sentences changes verdicts.
+With the same 0.95 cutoff, DeBERTa-v3-base-mnli-fever-anli scored 14/15 on the development set, up from 12/15 for DeBERTa-v3-small. Both had zero false approvals out of ten. The new model missed the paraphrase “No photographs are kept in the Vela archive.” In a separate check, it correctly marked “Delivery is free” as unsupported given “Pickup is free.” With `--distractors`, each claim is checked against all five passages together. Selecting evidence improved this score from 7/15 to 14/15 with no false approvals in either run. I would next test passages where several sentences discuss the same subject but disagree on dates or conditions.

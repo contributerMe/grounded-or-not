@@ -71,3 +71,41 @@ test('NLI reports both excerpts when high scoring evidence conflicts', async () 
   assert.equal(claims[0].verdict, 'unsupported')
   assert.deepEqual(claims[0].evidence, ['Open', 'Closed'])
 })
+
+test('Unrelated sentences cannot override a relevant paraphrase', async () => {
+  const seen = []
+  const predict = async premise => {
+    seen.push(premise)
+    return { label: 'entailment', score: 0.99 }
+  }
+  const result = await checkNLI('Pickup is free. A receipt is required.', 'We charge nothing for pickup.', [], predict)
+  assert.deepEqual(seen, ['Pickup is free'])
+  assert.equal(result.claims[0].verdict, 'supported')
+})
+
+test('A long reference ranks rare terms first and bounds the number of comparisons', async () => {
+  const facts = Array.from({ length: 200 }, (_, i) => 'Station ' + i + ' has a platform')
+  const target = 'Riverton station has a platform'
+  const seen = []
+  const predict = async premise => {
+    seen.push(premise)
+    return { label: 'neutral', score: 0.99 }
+  }
+  await checkNLI([...facts, target, target].join('. '), 'Riverton station has a platform. Station platform.', [], predict)
+  assert.deepEqual(seen, [target, ...facts.slice(0, 3)])
+})
+
+test('Skip NLI when only function words overlap across multiple premises', async () => {
+  const result = await checkNLI('The lake is deep. The park is green.', 'The sun is hot.', [],
+    () => assert.fail('No relevant premise'))
+  assert.equal(result.claims[0].verdict, 'unsupported')
+})
+
+test('Retrieval keeps negation in the evidence sent to NLI', async () => {
+  const seen = []
+  await checkNLI('The gate is open. The gate is not open. Rain is likely.', 'The gate is open.', [], premise => {
+    seen.push(premise)
+    return { label: 'neutral', score: 0.99 }
+  })
+  assert.deepEqual(seen, ['The gate is open', 'The gate is not open'])
+})
