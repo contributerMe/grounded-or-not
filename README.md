@@ -1,64 +1,106 @@
 # Grounded or not?
 
-Check a support answer against a short English policy. Each claim gets a verdict, a reason and any matching evidence. Both modes run locally without API keys. The default rules need no dependencies.
+A support policy says pickup is free and delivery costs ₹50. The assistant replies, “Pickup is free of charge and delivery costs ₹80. We offer coupons.”
 
-## Try it
+How much of that answer can a customer rely on? A single yes or no would hide two different problems.
 
-Open **index.html** in a browser, or run this from the project directory with Node.js 18+.
+| Claim | Verdict | Evidence |
+| --- | --- | --- |
+| Pickup is free of charge. | **Supported** | The policy says pickup is free. |
+| Delivery costs ₹80. | **Contradicted** | The policy gives a different price, ₹50. |
+| We offer coupons. | **Unsupported** | The policy says nothing about coupons. |
+
+This checker takes a reference and an AI answer, splits the answer into claims, and returns a verdict, a reason and any matching excerpts for each one. **Unsupported** means the checker couldn't establish the claim from the supplied text. The store might actually offer coupons.
+
+You can also specify facts the answer must mention. If a receipt is required, for example, the checker can flag that omission separately. It only checks for omissions you explicitly ask about.
+
+## Run it
+
+**Browser.** Open [index.html](index.html) from your local copy of the project. The example runs immediately with **Offline rules**. To try your own passage, replace both texts, clear the sample receipt requirement if it doesn't apply, select a checker and click **Check claims**.
+
+| Offline rules | Semantic (NLI) |
+| --- | --- |
+| [![Policy check showing the wrong delivery price and missing receipt requirement](docs/rules.png)](docs/rules.png) | [![Semantic check matching a doctor buying a car to a physician purchasing an automobile](docs/semantic.png)](docs/semantic.png) |
+
+**Command line.** From the project directory with Node.js 18 or later, run the rules example without installing anything.
 
 ```sh
-node checker.js "Pickup is free. Delivery costs ₹50. A receipt is required." "Pickup is free of charge and delivery costs ₹80. We offer coupons." "A receipt is required."
+node checker.js "Pickup is free. Delivery costs ₹50. A receipt is required." \
+  "Pickup is free of charge and delivery costs ₹80. We offer coupons." \
+  "A receipt is required."
 ```
 
-| Claim | Verdict | Why |
-| --- | --- | --- |
-| Pickup is free of charge | Supported | “Pickup is free” means the same thing under a phrase rule. |
-| Delivery costs ₹80 | Contradicted | The policy says ₹50. |
-| We offer coupons | Unsupported | The policy says nothing about coupons. |
-
-The receipt requirement is also missing. The first two arguments are the reference and answer. Each extra argument marks a policy fact the answer must include. Without that list the checker makes no assumptions about completeness.
-
-## Semantic mode (NLI)
-
-In the browser, select **Semantic (NLI)** and click **Check claims**. For the CLI, install the locked dependencies once and use the flag below.
+For semantic checking, install the dependencies once and add `--nli`.
 
 ```sh
 npm ci --ignore-scripts
-node checker.js --nli "Pickup is free." "We charge nothing for pickup. Pickup is not free."
-node evaluate.js --nli
-node evaluate.js --nli --distractors
-TEST_MODELS=1 node --test
+node checker.js --nli "The physician purchased an automobile. A receipt is required." \
+  "A doctor bought a car. The physician did not buy a car. The doctor lives in Paris." \
+  "A receipt is required."
 ```
 
-The first run downloads [8-bit DeBERTa-v3-base-mnli-fever-anli](https://huggingface.co/Xenova/DeBERTa-v3-base-mnli-fever-anli) (about 233 MiB plus 8 MiB of tokenizer files). For multiple distinct reference clauses, the checker also downloads [8-bit MiniLM](https://huggingface.co/Xenova/all-MiniLM-L6-v2) (about 22 MiB of weights). Node caches both models in `.cache/`. The browser loads Transformers.js from jsDelivr and downloads its own copies of the models from Hugging Face. Your text stays on the device. Use just the CLI to avoid a second model download.
+The first two arguments are the reference and answer. Each extra argument is a required fact. Both commands print JSON with `claims` and `missing`. The same functions are available in [checker.js](checker.js) as `check(reference, answer, required)` and `await checkNLI(reference, answer, required)`.
 
-`await checkNLI(reference, answer, required)` uses the same clause splitter as the rules and skips synonym normalization. MiniLM encodes unique reference clauses in batches of 16 and reuses their vectors across claims in the same check. It can retrieve “The physician purchased an automobile” for “A doctor bought a car” even when the two share no content words. The optional `TEST_MODELS=1` test checks this with the real models.
+**Downloads.** Both modes process your text locally. Semantic mode needs internet access on first use to download the quantized models from Hugging Face. DeBERTa uses about 233 MiB of weights and MiniLM adds about 22 MiB, plus tokenizer files. Node caches them in `.cache/`. The browser loads Transformers.js from jsDelivr and keeps a separate model cache. If disk space is tight, use just the CLI.
 
-Each claim gets up to three clauses ranked by cosine similarity. Candidates must reach both 0.35 and 75% of the best similarity. These are heuristics. If none qualify, the claim is unsupported. A single reference clause goes directly to DeBERTa.
+## How the checker evolved
 
-DeBERTa compares each selected clause (premise) with the claim (hypothesis). The checker keeps the strongest entailment and contradiction scoring at least 0.95. Either alone yields supported or contradicted respectively. Both together or neither yields unsupported. A required fact counts as covered when a supported claim entails it at the same cutoff.
+### Starting with a baseline
 
-The cutoff is a heuristic chosen while testing. Model scores can be misleading. For example, the model called “The museum is closed on Tuesdays” a contradiction of “The museum is closed on Mondays,” even though both could be true. Unrelated sentences can also cause false contradictions. Retrieval can miss low-similarity paraphrases or conflicting evidence outside the top three. A pair over 512 tokens raises an error.
+I started with rules because I wanted to be able to trace each verdict back to a line of text. The checker splits sentences and some joined clauses, normalizes wording and compares complete clauses. It catches changes like “allowed” to “not allowed” and simple price changes. Comparing the whole clause also helps keep “free for members” from turning into a promise of free service for everyone.
 
-## How the offline rules work
+Then I tried “We charge nothing for pickup.” The rules missed it. I could have added another phrase replacement, but that wouldn't help much on an unfamiliar article.
 
-1. Split sentences, lines, semicolons and simple joined clauses with their own subjects.
-2. Normalize case, articles, common contractions and a small set of equivalent phrases. Compare complete clauses in order. This keeps “free for members” from supporting an unconditional promise of free delivery.
-3. Look for opposite polarity or a different number in an otherwise identical fixed-value statement. When both supporting and conflicting evidence exist, return unsupported with both excerpts for review.
-4. Report any requested fact that lacks a supported match.
+To measure the gap, I put five fictional passages in [evaluate.js](evaluate.js). Each has three claims, one supported, one contradicted and one with too little evidence. The rules got **8 of 15** right. They correctly rejected all five claims with insufficient evidence, but recognized only one of the five supported claims.
 
-The exported function is `check(reference, answer, required = [])`. It returns `{ claims, missing }`. Run **node --test** for the five example cases and regression tests.
+### Why natural language inference?
 
-## Semantic evaluation
+“Pickup is free” and “Pickup is **not** free” are about the same thing. A similarity search should bring those sentences together. The checker still needs to decide whether they agree.
 
-Run `node evaluate.js` to see missed cases and compare checker versions. Five fictional passages each have one supported claim, one contradiction and one claim with insufficient evidence. The expected labels are used only for scoring. Each call to the checker receives just the passage and a single answer.
+That's where natural language inference (NLI) comes in. [DeBERTa](https://huggingface.co/Xenova/DeBERTa-v3-base-mnli-fever-anli) reads a reference clause and an answer claim together and scores three possible relationships — entailment, contradiction and neutral. The first small model got 12/15. Switching to the base model trained on MNLI, FEVER and ANLI brought that to 14/15.
 
-The original rules got 8 of 15 verdicts right. They recognized 1 of 5 supported claims, 2 of 5 contradictions and all 5 claims with insufficient evidence. They falsely approved 0 of the 10 claims that lacked support. This small sample illustrates failure modes and cannot estimate accuracy on Wikipedia.
+### Why add embeddings?
 
-Unlike `node --test`, this command reports mistakes without failing the run so we can compare results before and after a change.
+I combined the five passages into one document and ran the same claims again. Comparing every claim against every clause dropped the score to **7/15**. An unrelated sentence could produce a confident contradiction and cancel out good evidence.
 
-## Limits and next step
+Ranking clauses by shared words brought the score back to 14/15. But how do you find “The physician purchased an automobile” when the claim is “A doctor bought a car”? The two sentences share no content words.
 
-Unsupported means the rules could not verify the claim. It may still be true. For example, “We charge nothing for pickup” misses “Pickup is free.” Shared subjects, abbreviations, conditional statements and multiple amounts can confuse the rules. A changed number is only a heuristic for conflict. The checker cannot reason about overlapping ranges.
+[MiniLM](https://huggingface.co/Xenova/all-MiniLM-L6-v2) found that paraphrase in a separate test. It tied the word-based ranker on the original examples. The reason to keep it was the ability to find evidence across different wording.
 
-With the same 0.95 cutoff, DeBERTa-v3-base-mnli-fever-anli scored 14/15 on the development set, up from 12/15 for DeBERTa-v3-small. Both had zero false approvals out of ten. The new model missed the paraphrase “No photographs are kept in the Vela archive.” In a separate check, it correctly marked “Delivery is free” as unsupported given “Pickup is free.” With `--distractors`, each claim is checked against all five passages together. Comparing every clause scored 7/15. Both the previous word-based retrieval and MiniLM scored 14/15 with no false approvals on this set. I would next test passages where several sentences discuss the same subject but disagree on dates or conditions.
+## How semantic mode works
+
+![Excalidraw diagram showing MiniLM selecting clauses for DeBERTa, the three verdicts and the optional check for missing facts](docs/design.svg)
+
+[Editable Excalidraw source](docs/design.excalidraw) · [Full-size diagram](docs/design.svg)
+
+1. **Find evidence.** MiniLM encodes distinct reference clauses once per check, in batches of 16. For each claim, keep up to three clauses whose cosine similarity reaches both 0.35 and 75% of the best match. A single reference clause goes straight to DeBERTa.
+2. **Decide the verdict.** Count entailment or contradiction only when it wins with a score of at least 0.95. If both have qualifying evidence, return unsupported with both excerpts for review. If neither qualifies, or retrieval finds nothing, return unsupported.
+3. **Check omissions.** For each required fact, ask whether a supported answer claim implies it. If none does, add it to `missing`.
+
+## Reproduce the checks
+
+```sh
+node --test                            # Offline tests
+TEST_MODELS=1 node --test              # Include the real-model paraphrase test
+node evaluate.js                       # Rules baseline
+node evaluate.js --nli                 # One passage at a time
+node evaluate.js --nli --distractors   # All five passages together
+```
+
+The evaluation commands print mistakes so you can compare versions. The test suite fails on regressions.
+
+| Current checker | Correct verdicts | False approvals |
+| --- | ---: | ---: |
+| Rules, individual passages | 8/15 | 0/10 |
+| MiniLM + DeBERTa, individual passages | 14/15 | 0/10 |
+| MiniLM + DeBERTa, combined passages | 14/15 | 0/10 |
+
+A false approval means the checker marked a contradicted or unsupported claim as supported. These are 15 development examples reused while building the checker. They tell us little about how often it will make mistakes on a new Wikipedia article.
+
+## Where it still gets things wrong
+
+The semantic checker missed “No photographs are kept in the Vela archive” even though the reference says the archive doesn't store photographs. It also treated a museum closing on Tuesdays as contradicting a Monday closure. Both could be true.
+
+The cutoffs are heuristics. A high model score can still be wrong, the top three results can leave out important context, and a single premise–claim pair over 512 tokens raises an error. One fact per sentence works best.
+
+With more time, I'd test unseen passages where several sentences discuss the same person or place but give different dates or conditions. I'd check which evidence was retrieved before changing any thresholds. That would tell me whether the checker missed the right sentence or misread it.
